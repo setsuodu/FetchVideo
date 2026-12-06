@@ -10,6 +10,7 @@ namespace FetchVideo.Controllers;
 public class RouteController : ControllerBase //路由器
 {
     private readonly BilibiliController bili;
+    private readonly DouyuController douyu;
     private readonly YoutubeController tube;
     private readonly FFmpegManager _manager;
 
@@ -18,6 +19,7 @@ public class RouteController : ControllerBase //路由器
     {
         // 如果配置中没找到，就用 "/app/downloads";
         bili = new BilibiliController(service);
+        douyu = new DouyuController(service);
         tube = new YoutubeController(service);
         _manager = service._ffManager;
     }
@@ -56,6 +58,12 @@ public class RouteController : ControllerBase //路由器
         {
             int minute = length ?? 10; //默认十分钟
             dto = await bili.LiveRecord(url, minute, subscribe);
+        }
+        else if (url.Contains("douyu.com"))
+        {
+            // https://www.douyu.com/12750450
+            int minute = length ?? 10; // 默认十分钟，和B站保持一致
+            dto = await douyu.LiveRecord(url, minute, subscribe);
         }
         else if (url.Contains("youtu"))
         {
