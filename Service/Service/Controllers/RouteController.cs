@@ -1,4 +1,4 @@
-﻿using FetchVideo.Models;
+using FetchVideo.Models;
 using FetchVideo.Services;
 using FetchVideo.Utils;
 using Microsoft.AspNetCore.Mvc;
@@ -11,15 +11,15 @@ public class RouteController : ControllerBase //路由器
 {
     private readonly BilibiliController bili;
     private readonly DouyuController douyu;
+    private readonly DouyinController douyin;   // 新增：抖音
     private readonly YoutubeController tube;
     private readonly FFmpegManager _manager;
 
-    // 从构造函数注入配置，变成本地只读（推荐写法！）
     public RouteController(ISharedService service)
     {
-        // 如果配置中没找到，就用 "/app/downloads";
         bili = new BilibiliController(service);
         douyu = new DouyuController(service);
+        douyin = new DouyinController(service);  // 新增
         tube = new YoutubeController(service);
         _manager = service._ffManager;
     }
@@ -38,7 +38,7 @@ public class RouteController : ControllerBase //路由器
         FFmpegTaskDto dto = null;
         Console.WriteLine($"检查是什么平台的视频: {url}");
 
-        // 短链👉长链
+        // 短链👉长链 (B站)
         if (url.Contains("b23.tv"))
         {
             url = await Shared.Curl_I(url);
@@ -47,7 +47,10 @@ public class RouteController : ControllerBase //路由器
 
         // ①B站视频
         // ②B站直播
-        // ③YouTube视频
+        // ③斗鱼直播
+        // ④抖音直播  ← 新增
+        // ⑤YouTube视频
+        // ⑥裸 m3u8
         if (url.Contains("bilibili.com/video/BV"))
         {
             string bvId = Shared.GetBvId(url);
@@ -62,8 +65,19 @@ public class RouteController : ControllerBase //路由器
         else if (url.Contains("douyu.com"))
         {
             // https://www.douyu.com/12750450
-            int minute = length ?? 10; // 默认十分钟，和B站保持一致
+            int minute = length ?? 10;
             dto = await douyu.LiveRecord(url, minute, subscribe);
+        }
+        else if (url.Contains("douyin.com", StringComparison.OrdinalIgnoreCase) ||
+                 url.Contains("iesdouyin.com", StringComparison.OrdinalIgnoreCase))
+        {
+            // 支持:
+            //   https://live.douyin.com/123456789
+            //   https://v.douyin.com/xxxx/
+            //   https://www.douyin.com/...
+            int minute = length ?? 10;
+            Console.WriteLine($"是 抖音直播: {url}");
+            dto = await douyin.LiveRecord(url, minute, subscribe);
         }
         else if (url.Contains("youtu"))
         {
@@ -77,8 +91,6 @@ public class RouteController : ControllerBase //路由器
         }
         else
         {
-            //Console.WriteLine($"不支持的网站: {url}");
-            // 统一错误返回
             return StatusCode(500, new
             {
                 error = "不支持的网站",
@@ -87,7 +99,8 @@ public class RouteController : ControllerBase //路由器
             });
         }
 
-        return Ok(new { 
+        return Ok(new
+        {
             output = FFmpegManager.ExtractOutput(dto.Command),
             duration = dto.Duration,
         });
