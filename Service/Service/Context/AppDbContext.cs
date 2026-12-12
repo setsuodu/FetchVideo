@@ -1,4 +1,4 @@
-﻿// Data/AppDbContext.cs
+// Data/AppDbContext.cs
 using FetchVideo.Models;
 using Microsoft.EntityFrameworkCore;
 
@@ -43,6 +43,11 @@ public class AppDbContext : DbContext
             entity.Property(e => e.LastRecordedAt)
                   .HasColumnType("DATETIME")   // SQLite 中 DATETIME 实际存 TEXT，但 EF 会处理
                   .IsRequired(false);          // 可空
+
+            // 平台字段：用 int 存储，默认 Bilibili=0（兼容旧数据）
+            entity.Property(e => e.Platform)
+                  .HasConversion<int>()
+                  .HasDefaultValue(LivePlatform.Bilibili);
         });
 
         base.OnModelCreating(modelBuilder);

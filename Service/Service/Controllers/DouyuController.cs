@@ -64,6 +64,7 @@ public class DouyuController : ControllerBase
         {
             Name = $"【斗鱼】{safeName}",
             RoomId = realRoomId,
+            Platform = LivePlatform.Douyu,
             IsSubscribed = false,
             UidStatus = "success",
             UidFetchedAt = DateTime.UtcNow
@@ -83,6 +84,15 @@ public class DouyuController : ControllerBase
 
         await _sharedService._context.UpdateLastRecordedAsync(realRoomId);
         return FFmpegManager.ConvertDto(task);
+    }
+
+    /// <summary>
+    /// 轻量检查是否开播（给 DailyTrigger 用，不启动录制）
+    /// roomIdOrUrl: 纯房间号 或 完整 douyu.com URL 均可
+    /// </summary>
+    public async Task<(string realRoomId, string anchorName, bool isLive)> CheckIsLiveAsync(string roomIdOrUrl)
+    {
+        return await GetRoomBaseInfoAsync(roomIdOrUrl);
     }
 
     private async Task<(string realRoomId, string anchorName, bool isLive)> GetRoomBaseInfoAsync(string url)

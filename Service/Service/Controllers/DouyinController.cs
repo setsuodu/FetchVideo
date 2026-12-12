@@ -116,6 +116,7 @@ public class DouyinController : ControllerBase
         {
             Name = $"【抖音】{safeName}",
             RoomId = info.WebRid,
+            Platform = LivePlatform.Douyin,
             IsSubscribed = false,
             UidStatus = "success",
             UidFetchedAt = DateTime.UtcNow
@@ -159,6 +160,16 @@ public class DouyinController : ControllerBase
     }
 
     // ======================== 核心解析 ========================
+
+    /// <summary>
+    /// 轻量检查是否开播（给 DailyTrigger 用，不启动录制）
+    /// </summary>
+    public async Task<(bool isLive, string anchorName)> CheckIsLiveAsync(string webRidOrUrl)
+    {
+        var info = await ResolveLiveAsync(webRidOrUrl);
+        string name = string.IsNullOrWhiteSpace(info.AnchorName) ? info.WebRid : info.AnchorName;
+        return (info.IsLive, name);
+    }
 
     private async Task<DouyinLiveInfo> ResolveLiveAsync(string input)
     {

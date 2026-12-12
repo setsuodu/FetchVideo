@@ -5,7 +5,7 @@ using System.Text.Encodings.Web;
 using System.Text.Json;
 
 namespace FetchVideo.Models;
-    
+
 public class LinkItem
 {
     [Key]  // 主键，通常自增
@@ -25,6 +25,11 @@ public class LinkItem
     public long? BiliUid { get; set; } = null;           // B站UID (nullable long)
     public string? UidStatus { get; set; } = null;       // 状态: null(未处理), "success", "error"
     public DateTime? UidFetchedAt { get; set; }          // 获取时间，用于追踪
+
+    /// <summary>
+    /// 所属平台（默认 Bilibili，兼容旧数据）
+    /// </summary>
+    public LivePlatform Platform { get; set; } = LivePlatform.Bilibili;
 }
 
 public class LinkItemDisplayDto
@@ -49,6 +54,8 @@ public class LinkItemDisplayDto
     public long? BiliUid { get; set; } = null;           // B站UID (nullable long)
     //public string? UidStatus { get; set; } = null;       // 状态: null(未处理), "success", "error_not_found", "error_banned", "error_other"
     //public DateTime? UidFetchedAt { get; set; }          // 获取时间，用于追踪
+
+    public LivePlatform Platform { get; set; } = LivePlatform.Bilibili;
 }
 
 // 请求模型（只用于单个操作）

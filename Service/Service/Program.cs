@@ -29,6 +29,7 @@ builder.Services.AddHostedService(provider => provider.GetRequiredService<DailyT
 //builder.Services.AddScoped<LinkItemController>();
 builder.Services.AddScoped<BilibiliController>();
 builder.Services.AddScoped<DouyuController>();
+builder.Services.AddScoped<DouyinController>();   // 抖音
 builder.Services.AddScoped<RouteController>();
 builder.Services.AddScoped<ScheduleConfigService>();
 builder.Services.AddScoped<ISharedService, SharedService>();

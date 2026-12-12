@@ -1,4 +1,4 @@
-﻿using FetchVideo.Controllers;
+using FetchVideo.Controllers;
 using FetchVideo.Models;
 using FetchVideo.Utils;
 
@@ -142,40 +142,98 @@ public class DailyTriggerService : BackgroundService
         _logger.LogInformation($"配置中共有订阅：{subsList.Count}个");
 
         // 🌟 核心优化：所有主播的检查共用一个 Scope
-        // 这样 BilibiliController 和相关服务只会被实例化一次，大幅降低内存抖动
         using var businessScope = _scopeFactory.CreateScope();
         var bili = businessScope.ServiceProvider.GetRequiredService<BilibiliController>();
+        var douyu = businessScope.ServiceProvider.GetRequiredService<DouyuController>();
+        var douyin = businessScope.ServiceProvider.GetRequiredService<DouyinController>();
         var route = businessScope.ServiceProvider.GetRequiredService<RouteController>();
 
         for (int i = 0; i < subsList.Count; i++)
         {
             var linkItem = subsList[i];
-            string room_id = linkItem.RoomId;
-            string url = Shared.BILI_LIVE + room_id;
-
             try
             {
-                // 检查开播状态
-                var room_info = await bili.GetRoomInfo(room_id);
+                switch (linkItem.Platform)
+                {
+                    case LivePlatform.Bilibili:
+                        await HandleBilibiliAsync(i, linkItem, bili, route);
+                        break;
 
-                if (room_info.live_status == 1) // 正在直播
-                {
-                    _logger.LogInformation($"[{i}] - 确定开播 - 准备录制: {url}");
-                    await route.Check(url, linkItem.Duration, true); // 开始录制
-                }
-                else if (room_info.live_status == 0) // 未开播
-                {
-                    _logger.LogInformation($"[{i}] - 未开播 - {url}");
-                }
-                else // 轮播中
-                {
-                    _logger.LogInformation($"[{i}] - 在轮播 - {url}");
+                    case LivePlatform.Douyu:
+                        await HandleDouyuAsync(i, linkItem, douyu, route);
+                        break;
+
+                    case LivePlatform.Douyin:
+                        await HandleDouyinAsync(i, linkItem, douyin, route);
+                        break;
+
+                    default:
+                        _logger.LogWarning($"[{i}] 未知平台 {linkItem.Platform}，跳过: {linkItem.Name}");
+                        break;
                 }
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, $"处理主播 [{i}] {url} 时发生异常");
+                _logger.LogError(ex, $"处理主播 [{i}] {linkItem.Name}({linkItem.RoomId}) 时发生异常");
             }
+        }
+    }
+
+    private async Task HandleBilibiliAsync(int i, LinkItem linkItem, BilibiliController bili, RouteController route)
+    {
+        string room_id = linkItem.RoomId;
+        string url = Shared.BILI_LIVE + room_id;
+
+        var room_info = await bili.GetRoomInfo(room_id);
+
+        if (room_info.live_status == 1) // 正在直播
+        {
+            _logger.LogInformation($"[{i}] [B站] 确定开播 - 准备录制: {url}");
+            await route.Check(url, linkItem.Duration, true);
+        }
+        else if (room_info.live_status == 0)
+        {
+            _logger.LogInformation($"[{i}] [B站] 未开播 - {url}");
+        }
+        else
+        {
+            _logger.LogInformation($"[{i}] [B站] 在轮播 - {url}");
+        }
+    }
+
+    private async Task HandleDouyuAsync(int i, LinkItem linkItem, DouyuController douyu, RouteController route)
+    {
+        string room_id = linkItem.RoomId;
+        string url = $"https://www.douyu.com/{room_id}";
+
+        var (realRoomId, anchorName, isLive) = await douyu.CheckIsLiveAsync(room_id);
+
+        if (isLive)
+        {
+            _logger.LogInformation($"[{i}] [斗鱼] 确定开播 - 准备录制: {url} ({anchorName})");
+            await route.Check(url, linkItem.Duration, true);
+        }
+        else
+        {
+            _logger.LogInformation($"[{i}] [斗鱼] 未开播 - {url} ({anchorName})");
+        }
+    }
+
+    private async Task HandleDouyinAsync(int i, LinkItem linkItem, DouyinController douyin, RouteController route)
+    {
+        string web_rid = linkItem.RoomId;
+        string url = $"https://live.douyin.com/{web_rid}";
+
+        var (isLive, anchorName) = await douyin.CheckIsLiveAsync(web_rid);
+
+        if (isLive)
+        {
+            _logger.LogInformation($"[{i}] [抖音] 确定开播 - 准备录制: {url} ({anchorName})");
+            await route.Check(url, linkItem.Duration, true);
+        }
+        else
+        {
+            _logger.LogInformation($"[{i}] [抖音] 未开播 - {url} ({anchorName})");
         }
     }
 }
