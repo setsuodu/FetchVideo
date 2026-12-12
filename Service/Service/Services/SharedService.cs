@@ -103,6 +103,7 @@ public class SharedService : ISharedService
                 // ================== 新增 ==================
                 LastRecordedAt = item.LastRecordedAt,
                 BiliUid = item.BiliUid,
+                Platform = item.Platform,
                 // =========================================
             };
         }).ToList();

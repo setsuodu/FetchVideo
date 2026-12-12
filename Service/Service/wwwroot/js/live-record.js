@@ -60,12 +60,68 @@ export function initLiveRecordManager() {
     /**
      * 渲染表格函数
      */
+    /**
+     * 平台枚举 → 中文
+     * 后端 LivePlatform: Bilibili=0, Douyu=1, Douyin=2
+     */
+    function platformName(p) {
+        const v = (p === undefined || p === null) ? 0 : Number(p);
+        switch (v) {
+            case 1: return '斗鱼';
+            case 2: return '抖音';
+            case 0:
+            default: return 'B站';
+        }
+    }
+
+    function platformBadgeClass(p) {
+        const v = (p === undefined || p === null) ? 0 : Number(p);
+        switch (v) {
+            case 1: return 'platform-douyu';
+            case 2: return 'platform-douyin';
+            default: return 'platform-bili';
+        }
+    }
+
+    /**
+     * 按平台下拉 + 搜索框联合过滤
+     */
+    function applyRoomFilters() {
+        const searchInput = document.getElementById('liveSearchInput');
+        const platformSelect = document.getElementById('livePlatformFilter');
+        const keyword = (searchInput?.value || '').trim().toLowerCase();
+        const platformVal = platformSelect?.value ?? 'all';
+
+        let filtered = allRoomsData;
+
+        if (platformVal !== 'all') {
+            const p = Number(platformVal);
+            filtered = filtered.filter(item => {
+                const itemP = (item.Platform === undefined || item.Platform === null) ? 0 : Number(item.Platform);
+                return itemP === p;
+            });
+        }
+
+        if (keyword) {
+            filtered = filtered.filter(item =>
+                (item.Name && item.Name.toLowerCase().includes(keyword)) ||
+                (item.RoomId && String(item.RoomId).toLowerCase().includes(keyword))
+            );
+        }
+
+        renderRoomsTable(filtered);
+    }
+
+    /**
+     * 渲染表格函数
+     */
     function renderRoomsTable(data) {
         let html = `
     <table class="process-table">
         <thead>
             <tr>
                 <th style="width:60px;">序号</th>
+                <th style="width:80px;text-align:center;">平台</th>
                 <th style="width:140px;">状态</th>
                 <th>主播</th>
                 <th>房间号</th>
@@ -77,7 +133,7 @@ export function initLiveRecordManager() {
         <tbody>`;
 
         if (data.length === 0) {
-            html += `<tr><td colspan="6" style="text-align:center;color:#999;padding:30px;">未找到匹配的主播</td></tr>`;
+            html += `<tr><td colspan="8" style="text-align:center;color:#999;padding:30px;">未找到匹配的主播</td></tr>`;
         } else {
             data.forEach((item, index) => {
                 const isRecording = item.CurrentStatus === "录制中" &&
@@ -100,10 +156,15 @@ export function initLiveRecordManager() {
                 }
 
                 const lastRecordedHtml = formatLastRecorded(item.LastRecordedAt);
+                const plat = platformName(item.Platform);
+                const platClass = platformBadgeClass(item.Platform);
 
                 html += `
             <tr>
                 <td>${index + 1}</td>
+                <td style="text-align:center;">
+                    <span class="platform-badge ${platClass}">${plat}</span>
+                </td>
                 <td class="status-cell">${statusHtml}</td>
                 <td class="upname" title="${escapeHtml(item.Name || '-')}">
                     ${escapeHtml(item.Name || '-')}
@@ -136,37 +197,31 @@ export function initLiveRecordManager() {
     }
 
     /**
-     * 搜索事件绑定
+     * 搜索 + 平台筛选事件绑定
      */
     function bindSearchEvents() {
         const searchInput = document.getElementById('liveSearchInput');
         const clearBtn = document.getElementById('liveSearchClear');
+        const platformSelect = document.getElementById('livePlatformFilter');
 
         if (!searchInput) return;
 
         // 移除旧监听防止重复触发
         searchInput.oninput = null;
-        const doSearch = () => {
-            const keyword = searchInput.value.trim().toLowerCase();
-            if (!keyword) {
-                renderRoomsTable(allRoomsData);
-                return;
-            }
-
-            const filtered = allRoomsData.filter(item =>
-                (item.Name && item.Name.toLowerCase().includes(keyword)) ||
-                (item.RoomId && String(item.RoomId).toLowerCase().includes(keyword))
-            );
-            renderRoomsTable(filtered);
-        };
+        const doSearch = () => applyRoomFilters();
 
         searchInput.addEventListener('input', doSearch);
+
+        if (platformSelect) {
+            platformSelect.onchange = null;
+            platformSelect.addEventListener('change', doSearch);
+        }
 
         if (clearBtn) {
             clearBtn.onclick = null;
             clearBtn.addEventListener('click', () => {
                 searchInput.value = '';
-                renderRoomsTable(allRoomsData);
+                applyRoomFilters();
             });
         }
     }

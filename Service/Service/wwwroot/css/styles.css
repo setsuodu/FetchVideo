@@ -104,8 +104,8 @@ input.disabled {
         display: table-cell !important;
     }
 
-    /* 房间号列 */
-    .process-table td:nth-child(4) {
+    /* 房间号列（序号、平台、状态、主播、房间号 → 第5列） */
+    .process-table td:nth-child(5) {
         white-space: nowrap !important;
     }
 
@@ -267,4 +267,27 @@ input:checked + .slider:before {
 .last-recorded {
     white-space: nowrap;
     font-size: 0.9em;
+}
+
+/* 平台标签 */
+.platform-badge {
+    display: inline-block;
+    padding: 2px 10px;
+    border-radius: 12px;
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 1.5;
+    white-space: nowrap;
+}
+.platform-badge.platform-bili {
+    background: #e8f4ff;
+    color: #00a1d6;
+}
+.platform-badge.platform-douyu {
+    background: #fff3e0;
+    color: #ff6a00;
+}
+.platform-badge.platform-douyin {
+    background: #fce4ec;
+    color: #fe2c55;
 }
