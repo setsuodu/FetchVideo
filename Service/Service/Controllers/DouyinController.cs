@@ -90,10 +90,13 @@ public class DouyinController : ControllerBase
         if (!Directory.Exists(desktopPath))
             Directory.CreateDirectory(desktopPath);
 
-        string safeName = Shared.MakeFileNameSafe(info.AnchorName);
+        // 昵称解析失败时用 web_rid，绝不写入 undefined 之类垃圾
+        string displayName = IsValidNick(info.AnchorName, info.WebRid) ? info.AnchorName : info.WebRid;
+        string safeName = Shared.MakeFileNameSafe(displayName);
         string timestamp = DateTime.Now.ToString("yyyyMMdd_HHmmss");
-        string qualityTag = string.IsNullOrEmpty(info.Quality) ? "" : $"_{info.Quality}";
-        string outputFile = Path.Combine(desktopPath, $"【抖音】{safeName}{qualityTag}_{timestamp}.mp4");
+        // 固定最高画质，文件名不带清晰度后缀
+        string outputFile = Path.Combine(desktopPath, $"【抖音】{safeName}_{timestamp}.mp4");
+        Console.WriteLine($"[抖音] 输出文件: {outputFile}");
 
         // 3. FFmpeg 录制（优先 HLS m3u8，其次 FLV）
         string referer = $"https://live.douyin.com/{info.WebRid}";
@@ -162,32 +165,62 @@ public class DouyinController : ControllerBase
         string webRid = await NormalizeWebRidAsync(input);
         Console.WriteLine($"[抖音] web_rid = {webRid}");
 
-        // 先拿 cookie（ttwid 等），提高成功率
         await EnsureCookiesAsync();
 
-        // 策略 1: 直接拉直播页 HTML，从 RENDER_DATA / 脚本中挖流
+        // 页面 + API 都拉，互相补全（流地址、昵称可能分别在两边）
         var fromPage = await TryExtractFromPageAsync(webRid);
-        if (fromPage != null && !string.IsNullOrEmpty(fromPage.StreamUrl))
-        {
-            Console.WriteLine($"[抖音] 页面解析成功 → {fromPage.Quality} {fromPage.StreamUrl}");
-            return fromPage;
-        }
-
-        // 策略 2: Webcast enter API
         var fromApi = await TryExtractFromWebcastApiAsync(webRid);
-        if (fromApi != null && !string.IsNullOrEmpty(fromApi.StreamUrl))
+
+        var merged = new DouyinLiveInfo { WebRid = webRid };
+
+        // 合并流
+        if (fromPage != null)
         {
-            Console.WriteLine($"[抖音] Webcast API 成功 → {fromApi.Quality} {fromApi.StreamUrl}");
-            return fromApi;
+            foreach (var kv in fromPage.AllHls) merged.AllHls.TryAdd(kv.Key, kv.Value);
+            foreach (var kv in fromPage.AllFlv) merged.AllFlv.TryAdd(kv.Key, kv.Value);
+            if (!string.IsNullOrEmpty(fromPage.Title)) merged.Title = fromPage.Title;
+            if (!string.IsNullOrEmpty(fromPage.RoomId)) merged.RoomId = fromPage.RoomId;
+            if (fromPage.IsLive) merged.IsLive = true;
+        }
+        if (fromApi != null)
+        {
+            foreach (var kv in fromApi.AllHls) merged.AllHls.TryAdd(kv.Key, kv.Value);
+            foreach (var kv in fromApi.AllFlv) merged.AllFlv.TryAdd(kv.Key, kv.Value);
+            if (!string.IsNullOrEmpty(fromApi.Title)) merged.Title ??= fromApi.Title;
+            if (!string.IsNullOrEmpty(fromApi.RoomId)) merged.RoomId ??= fromApi.RoomId;
+            if (fromApi.IsLive) merged.IsLive = true;
         }
 
-        // 兜底：至少返回房间号
-        return new DouyinLiveInfo
+        // 昵称：谁有效用谁（页面 DOM 通常更准，API 的 owner.nickname 次之）
+        string? pageName = IsValidNick(fromPage?.AnchorName, webRid) ? fromPage!.AnchorName : null;
+        string? apiName = IsValidNick(fromApi?.AnchorName, webRid) ? fromApi!.AnchorName : null;
+        merged.AnchorName = pageName ?? apiName ?? webRid;
+
+        PickBestStream(merged);
+
+        Console.WriteLine($"[抖音] 合并结果: 昵称={merged.AnchorName}, 直播={merged.IsLive}, " +
+                          $"HLS={merged.AllHls.Count}, FLV={merged.AllFlv.Count}, 选用={merged.Quality}");
+
+        if (string.IsNullOrEmpty(merged.StreamUrl))
         {
-            WebRid = webRid,
-            AnchorName = webRid,
-            IsLive = false
-        };
+            Console.WriteLine("[抖音] 页面和 API 都没拿到流地址");
+        }
+        if (!IsValidNick(merged.AnchorName, webRid))
+        {
+            Console.WriteLine("[抖音] 警告: 未能解析到主播昵称，文件名将使用 web_rid");
+        }
+
+        return merged;
+    }
+
+    private static bool IsValidNick(string? name, string webRid)
+    {
+        if (string.IsNullOrWhiteSpace(name)) return false;
+        name = name.Trim();
+        if (name == webRid) return false;
+        if (name is "undefined" or "null" or "None") return false; // 解析失败残留，不是真昵称
+        if (Regex.IsMatch(name, @"^\d+$")) return false;
+        return name.Length is >= 1 and <= 40;
     }
 
     private async Task EnsureCookiesAsync()
@@ -314,71 +347,100 @@ public class DouyinController : ControllerBase
     }
 
     /// <summary>
-    /// 从 HTML / 已有 JSON 结果中尽量抠出主播昵称。
-    /// 优先级：data-e2e 标签 → JSON nickname → title → web_rid
+    /// 从 HTML 抠主播昵称。
+    /// 禁止对整页 HTML 调用 Regex.Unescape —— 页面脚本里有 \d 等转义会直接抛 RegexParseException。
     /// </summary>
     private static string ExtractAnchorName(string html, string? already, string webRid)
     {
-        // 已从 JSON 树拿到且不是纯数字，直接用
-        if (!string.IsNullOrWhiteSpace(already) && already != webRid && !Regex.IsMatch(already, @"^\d+$"))
-            return already.Trim();
+        if (IsValidNick(already, webRid))
+            return already!.Trim();
 
-        // ① 页面 DOM：data-e2e="live-room-nickname">玉米卷</a>
+        // ① SSR 属性 data-anchor-info="{&quot;nickname&quot;:&quot;福气阮&quot;,...}"
+        var anchorInfo = Regex.Match(html,
+            @"data-anchor-info=(['""])(.*?)\1",
+            RegexOptions.IgnoreCase | RegexOptions.Singleline);
+        if (anchorInfo.Success)
+        {
+            string raw = DecodeHtml(anchorInfo.Groups[2].Value);
+            try
+            {
+                var node = JsonNode.Parse(raw);
+                string? nick = node?["nickname"]?.ToString();
+                if (IsValidNick(nick, webRid))
+                    return nick!.Trim();
+            }
+            catch
+            {
+                var m = Regex.Match(raw, @"""nickname""\s*:\s*""([^""]{1,40})""");
+                if (m.Success && IsValidNick(m.Groups[1].Value, webRid))
+                    return m.Groups[1].Value.Trim();
+            }
+        }
+
+        // ② data-e2e="live-room-nickname">xxx</
         var e2e = Regex.Match(html,
-            @"data-e2e=[""']live-room-nickname[""'][^>]*>([^<]+)<",
+            @"data-e2e=[""']live-room-nickname[""'][^>]*>([^<]{1,40})<",
             RegexOptions.IgnoreCase);
         if (e2e.Success)
         {
             string name = DecodeHtml(e2e.Groups[1].Value).Trim();
-            if (!string.IsNullOrEmpty(name)) return name;
+            if (IsValidNick(name, webRid)) return name;
         }
 
-        // ② 反转写法：>玉米卷</a> ... data-e2e="live-room-nickname"
-        e2e = Regex.Match(html,
-            @">([^<]{1,40})</a>[^<]*data-e2e=[""']live-room-nickname[""']",
-            RegexOptions.IgnoreCase);
-        if (e2e.Success)
-        {
-            string name = DecodeHtml(e2e.Groups[1].Value).Trim();
-            if (!string.IsNullOrEmpty(name)) return name;
-        }
-
-        // ③ JSON 字段 nickname（转义与非转义）
+        // ③ 普通 JSON / HTML 实体（不要 Unescape 整页）
         foreach (var pat in new[]
         {
-            @"[""']nickname[""']\s*[:=]\s*[""']([^""']{1,40})[""']",
-            @"\\""nickname\\""\s*:\s*\\""([^\\""]{1,40})\\""",
-            @"[""']anchor_name[""']\s*[:=]\s*[""']([^""']{1,40})[""']",
-            @"[""']user_name[""']\s*[:=]\s*[""']([^""']{1,40})[""']",
+            @"""nickname""\s*:\s*""([^""]{1,40})""",
+            @"&quot;nickname&quot;\s*:\s*&quot;([^&]{1,40})&quot;",
         })
         {
             var m = Regex.Match(html, pat);
             if (m.Success)
             {
                 string name = DecodeHtml(m.Groups[1].Value).Trim();
-                // 过滤掉明显不是昵称的值
-                if (!string.IsNullOrEmpty(name) && !Regex.IsMatch(name, @"^\d+$") && name.Length < 40)
-                    return name;
+                if (IsValidNick(name, webRid)) return name;
             }
         }
 
-        // ④ <title>xxx的抖音直播间</title> / xxx - 抖音直播
+        // ④ title
         var titleMatch = Regex.Match(html, @"<title>([^<]+)</title>", RegexOptions.IgnoreCase);
         if (titleMatch.Success)
         {
             string t = DecodeHtml(titleMatch.Groups[1].Value).Trim();
             var m = Regex.Match(t, @"^(.+?)的抖音直播间");
-            if (m.Success) return m.Groups[1].Value.Trim();
+            if (m.Success && IsValidNick(m.Groups[1].Value, webRid))
+                return m.Groups[1].Value.Trim();
             m = Regex.Match(t, @"^(.+?)\s*[-|·]\s*抖音");
-            if (m.Success) return m.Groups[1].Value.Trim();
-            // 去掉常见后缀再试
-            t = Regex.Replace(t, @"\s*[-|].*$", "").Trim();
-            if (!string.IsNullOrEmpty(t) && t.Length < 40 && !Regex.IsMatch(t, @"^\d+$"))
-                return t;
+            if (m.Success && IsValidNick(m.Groups[1].Value, webRid))
+                return m.Groups[1].Value.Trim();
         }
 
-        // ⑤ 兜底
-        return string.IsNullOrWhiteSpace(already) ? webRid : already;
+        return webRid;
+    }
+
+    /// <summary>
+    /// 过滤 null / undefined / 纯数字 / 过长等无效昵称。
+    /// fallback 为 null 时表示「无效就返回 null」，否则返回 fallback。
+    /// </summary>
+    private static string? SanitizeName(string? name, string? fallback)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+            return fallback;
+
+        name = name.Trim();
+
+        // JS 漏网的字面量
+        if (name is "undefined" or "null" or "None" or "nil" or "[object Object]")
+            return fallback;
+
+        // 纯数字（多半是 room_id / web_rid，不当昵称）
+        if (Regex.IsMatch(name, @"^\d+$"))
+            return fallback;
+
+        if (name.Length > 40 || name.Length < 1)
+            return fallback;
+
+        return name;
     }
 
     private static string DecodeHtml(string s)
@@ -427,9 +489,20 @@ public class DouyinController : ControllerBase
         try
         {
             var root = JsonNode.Parse(body)?.AsObject();
-            if (root?["status_code"]?.GetValue<int>() == 0)
+            int status = root?["status_code"]?.GetValue<int>() ?? -1;
+            Console.WriteLine($"[抖音] Webcast status_code={status}");
+
+            if (status == 0 && root?["data"] != null)
             {
                 FillFromJsonTree(root["data"], info);
+
+                // 显式路径再挖一遍昵称（结构常变，递归可能漏）
+                TryPickNickFromWebcast(root["data"], info, webRid);
+            }
+            else
+            {
+                // 即使 status 非 0 也尝试从 body 正则抠流
+                Console.WriteLine($"[抖音] Webcast 业务失败, body前200字: {(body.Length > 200 ? body[..200] : body)}");
             }
         }
         catch (Exception ex)
@@ -440,11 +513,67 @@ public class DouyinController : ControllerBase
         if (info.AllHls.Count == 0 && info.AllFlv.Count == 0)
             ExtractBySuffix(body, info);
 
-        if (string.IsNullOrEmpty(info.AnchorName))
+        if (!IsValidNick(info.AnchorName, webRid))
             info.AnchorName = webRid;
 
         PickBestStream(info);
         return info;
+    }
+
+    /// <summary>
+    /// Webcast enter 常见结构:
+    /// data.data[0].room.owner.nickname / data.room.owner.nickname / data.user.nickname
+    /// </summary>
+    private static void TryPickNickFromWebcast(JsonNode? data, DouyinLiveInfo info, string webRid)
+    {
+        if (data == null || IsValidNick(info.AnchorName, webRid)) return;
+
+        try
+        {
+            // data.data 可能是数组
+            if (data["data"] is JsonArray arr)
+            {
+                foreach (var item in arr)
+                {
+                    var room = item?["room"] ?? item;
+                    string? nick =
+                        room?["owner"]?["nickname"]?.ToString()
+                        ?? room?["anchor"]?["nickname"]?.ToString()
+                        ?? room?["nickname"]?.ToString()
+                        ?? item?["user"]?["nickname"]?.ToString();
+                    if (IsValidNick(nick, webRid))
+                    {
+                        info.AnchorName = nick!.Trim();
+                        return;
+                    }
+                    if (room?["title"] != null && string.IsNullOrEmpty(info.Title))
+                        info.Title = room["title"]!.ToString();
+                }
+            }
+
+            // data.room
+            var room2 = data["room"];
+            if (room2 != null)
+            {
+                string? nick =
+                    room2["owner"]?["nickname"]?.ToString()
+                    ?? room2["anchor"]?["nickname"]?.ToString();
+                if (IsValidNick(nick, webRid))
+                {
+                    info.AnchorName = nick!.Trim();
+                    return;
+                }
+            }
+
+            // data.user
+            string? userNick = data["user"]?["nickname"]?.ToString();
+            if (IsValidNick(userNick, webRid))
+                info.AnchorName = userNick!.Trim();
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[抖音] TryPickNickFromWebcast: {ex.Message}");
+        }
     }
 
     /// <summary>
@@ -466,36 +595,35 @@ public class DouyinController : ControllerBase
             }
             if (obj.TryGetPropertyValue("title", out var titleNode) && titleNode != null)
                 info.Title ??= titleNode.ToString();
-            // 主播昵称（多种字段名）
-            foreach (var key in new[] { "nickname", "anchor_name", "user_name", "nick_name", "name" })
+            // 主播昵称（多种字段名），统一走 SanitizeName 过滤 undefined/null/纯数字
+            foreach (var key in new[] { "nickname", "anchor_name", "user_name", "nick_name" })
             {
-                if (obj.TryGetPropertyValue(key, out var nick) && nick != null)
+                if (obj.TryGetPropertyValue(key, out var nick) && nick != null && nick is not JsonArray)
                 {
-                    string n = nick.ToString()?.Trim() ?? "";
-                    if (!string.IsNullOrEmpty(n) && !Regex.IsMatch(n, @"^\d+$") && n.Length < 40)
-                        info.AnchorName ??= n;
+                    string? n = SanitizeName(nick.ToString(), null);
+                    if (n != null)
+                        info.AnchorName = string.IsNullOrEmpty(info.AnchorName) || info.AnchorName == info.WebRid ? n : info.AnchorName;
                 }
             }
             if (obj.TryGetPropertyValue("owner", out var owner) && owner is JsonObject ownerObj)
             {
-                foreach (var key in new[] { "nickname", "nick_name", "name" })
+                foreach (var key in new[] { "nickname", "nick_name" })
                 {
                     if (ownerObj.TryGetPropertyValue(key, out var on) && on != null)
                     {
-                        string n = on.ToString()?.Trim() ?? "";
-                        if (!string.IsNullOrEmpty(n) && !Regex.IsMatch(n, @"^\d+$"))
-                            info.AnchorName ??= n;
+                        string? n = SanitizeName(on.ToString(), null);
+                        if (n != null)
+                            info.AnchorName = string.IsNullOrEmpty(info.AnchorName) || Regex.IsMatch(info.AnchorName, @"^\d+$") ? n : info.AnchorName;
                     }
                 }
             }
-            // room 内嵌的 anchor
             if (obj.TryGetPropertyValue("anchor", out var anchor) && anchor is JsonObject anchorObj)
             {
                 if (anchorObj.TryGetPropertyValue("nickname", out var an) && an != null)
                 {
-                    string n = an.ToString()?.Trim() ?? "";
-                    if (!string.IsNullOrEmpty(n) && !Regex.IsMatch(n, @"^\d+$"))
-                        info.AnchorName ??= n;
+                    string? n = SanitizeName(an.ToString(), null);
+                    if (n != null)
+                        info.AnchorName = string.IsNullOrEmpty(info.AnchorName) || Regex.IsMatch(info.AnchorName, @"^\d+$") ? n : info.AnchorName;
                 }
             }
 
@@ -640,59 +768,45 @@ public class DouyinController : ControllerBase
 
     private static void PickBestStream(DouyinLiveInfo info)
     {
-        // 优先 HLS，其次 FLV；同协议按画质优先级
-        string? best = null;
-        string? bestQ = null;
+        // 始终选最高画质：HLS 优先于 FLV，画质按分数排序
+        var candidate = info.AllHls
+            .Select(kv => (url: kv.Value, q: kv.Key, score: QualityScore(kv.Key, kv.Value) + 1000)) // HLS +1000 优先
+            .Concat(info.AllFlv.Select(kv => (url: kv.Value, q: kv.Key, score: QualityScore(kv.Key, kv.Value))))
+            .Where(x => !string.IsNullOrWhiteSpace(x.url) && x.url.StartsWith("http", StringComparison.OrdinalIgnoreCase))
+            .OrderByDescending(x => x.score)
+            .FirstOrDefault();
 
-        foreach (var q in QualityOrder)
+        if (candidate.url != null)
         {
-            foreach (var kv in info.AllHls)
-            {
-                if (kv.Key.Contains(q, StringComparison.OrdinalIgnoreCase) ||
-                    q.Contains(kv.Key, StringComparison.OrdinalIgnoreCase))
-                {
-                    best = kv.Value;
-                    bestQ = kv.Key;
-                    break;
-                }
-            }
-            if (best != null) break;
-        }
-        if (best == null && info.AllHls.Count > 0)
-        {
-            var first = info.AllHls.First();
-            best = first.Value;
-            bestQ = first.Key;
-        }
-
-        if (best == null)
-        {
-            foreach (var q in QualityOrder)
-            {
-                foreach (var kv in info.AllFlv)
-                {
-                    if (kv.Key.Contains(q, StringComparison.OrdinalIgnoreCase) ||
-                        q.Contains(kv.Key, StringComparison.OrdinalIgnoreCase))
-                    {
-                        best = kv.Value;
-                        bestQ = kv.Key;
-                        break;
-                    }
-                }
-                if (best != null) break;
-            }
-            if (best == null && info.AllFlv.Count > 0)
-            {
-                var first = info.AllFlv.First();
-                best = first.Value;
-                bestQ = first.Key;
-            }
-        }
-
-        info.StreamUrl = best ?? "";
-        info.Quality = bestQ ?? "";
-        if (!string.IsNullOrEmpty(best))
+            info.StreamUrl = candidate.url;
+            info.Quality = candidate.q;
             info.IsLive = true;
+            Console.WriteLine($"[抖音] 选用最高画质: {candidate.q} (score={candidate.score})");
+        }
+        else
+        {
+            info.StreamUrl = "";
+            info.Quality = "";
+        }
+    }
+
+    /// <summary>画质打分，分数越高越好。原画/or4/FULL_HD1 最高。</summary>
+    private static int QualityScore(string key, string url)
+    {
+        string s = (key + " " + url).ToLowerInvariant();
+        if (s.Contains("or4") || s.Contains("origin") || s.Contains("full_hd1") || s.Contains("fullhd1") || s.Contains("原画"))
+            return 500;
+        if (s.Contains("uhd") || s.Contains("超清") || s.Contains("blu"))
+            return 400;
+        if (s.Contains("hd1") || s.Contains("_hd") || s.Contains("高清") || Regex.IsMatch(s, @"\bhd\b"))
+            return 300;
+        if (s.Contains("sd2") || s.Contains("标清"))
+            return 200;
+        if (s.Contains("sd1") || s.Contains("_sd") || Regex.IsMatch(s, @"\bsd\b"))
+            return 150;
+        if (s.Contains("ld") || s.Contains("md") || s.Contains("流畅") || s.Contains("低清"))
+            return 50;
+        return 100; // 未知画质给中等分，避免落到最差
     }
 
     private sealed class DouyinLiveInfo
